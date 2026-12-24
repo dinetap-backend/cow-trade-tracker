@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import psycopg
 import pytest
 
+from cow_tracker.auctions import Bid, PromisedTrade, parse
 from cow_tracker.chain import NATIVE_ETH, WETH, Events, Settlement, Token, Trade, decode_symbol
 from cow_tracker.config import Config
 from cow_tracker.db import Database
@@ -193,3 +194,52 @@ def test_settlement_flows_treat_eth_as_weth():
     text = describe(events, {token.address: token for token in tokens})
     assert "2 of 3 trades have an opposite trade" in text
     assert "-95.000000" in text and "0.100000" in text
+
+
+def test_parse_picks_the_bid_settled_by_the_transaction():
+    order = {"id": "0xAB", "sellAmount": "5", "buyAmount": "7"}
+    data = {
+        "auctionId": 9,
+        "auctionDeadlineBlock": 100,
+        "solutions": [
+            {"solverAddress": "0xL", "score": "1", "txHash": None, "orders": []},
+            {"solverAddress": "0xW1", "score": "3", "txHash": "0x1", "orders": []},
+            {"solverAddress": "0xW2", "score": "2", "txHash": "0x2", "orders": [order]},
+        ],
+    }
+    assert parse("0x2", data) == (
+        Bid("0x2", 9, 100, "0xw2", 2, 3),
+        [PromisedTrade("0x2", "0xab", 5, 7)],
+    )
+    assert parse("0x3", data) is None
+
+
+def test_audit_reports_each_difference(db):
+    def settle(block, uid, solver="0xs"):
+        t = replace(trade(block), order_uid=uid, sell_amount=10, buy_amount=20)
+        db.add(Events([t], [Settlement(t.tx_hash, 1, block, solver)]), [])
+
+    def promise(block, uid, solver="0xs", deadline=99, buy=20):
+        tx = f"0x{block}"
+        db.save_bid(Bid(tx, 1, deadline, solver, 5, 2), [PromisedTrade(tx, uid, 10, buy)])
+
+    settle(1, "0xok")
+    promise(1, "0xok")
+    settle(2, "0xsolver", solver="0xother")
+    promise(2, "0xsolver")
+    settle(3, "0xlate")
+    promise(3, "0xlate", deadline=2)
+    settle(4, "0xless")
+    promise(4, "0xless", buy=21)
+    settle(5, "0xextra")
+    promise(5, "0xabsent")
+    settle(6, "0xnobid")  # No auction data yet, so nothing to compare.
+    assert db.settlements_without_bid(10) == ["0x6"]
+    found = [(problem, tx) for problem, tx, _ in db.report("audit", 10)[1]]
+    assert found == [
+        ("after deadline", "0x3"),
+        ("amounts differ", "0x4"),
+        ("order not in bid", "0x5"),
+        ("order not settled", "0x5"),
+        ("solver differs", "0x2"),
+    ]

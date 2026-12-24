@@ -70,6 +70,24 @@ values, and exits with status 1 if a problem remains.
 Databases created before solver tracking was added have no settlements for their older
 blocks. `verify --repair` fills them in.
 
+## Comparing settlements with the auction
+
+```sh
+docker compose exec tracker python -m cow_tracker audit
+```
+
+Solvers win the right to settle orders by bidding in an auction. This command downloads
+the winning bid behind each settlement from CoW Protocol's public API and compares it
+with what happened on-chain. It reports settlements where:
+
+- a different solver address settled than the one that won
+- an order was left out, or was not part of the bid
+- a trader's amounts differ from the bid
+- the transaction landed after the auction's deadline
+
+A difference is a lead to investigate, not proof that a rule was broken. Each run
+downloads up to 200 auctions that are still missing, newest first; `--fetch` changes that.
+
 ## Explaining one settlement
 
 ```sh
@@ -102,6 +120,7 @@ both in block ranges.
 | --- | --- |
 | `trades` | One row per trade. Amounts are raw integers, before token decimals. |
 | `settlements` | One row per settlement, with the solver's address. |
+| `bids`, `promised_trades` | The winning bid behind each settlement, filled by `audit`. |
 | `tokens` | Symbol and decimals of each traded token. |
 | `checkpoints` | Last block that was fully stored. |
 
@@ -113,6 +132,8 @@ The schema and report queries are in [`cow_tracker/sql`](cow_tracker/sql).
 - A "wallet" is the order's owner, which can be a contract. In particular, orders that
   sell native ETH belong to CoW's EthFlow contract
   (`0xba3cb449bd2b4adddbc894d8697f5170800eadec`), not to the person who placed them.
+- The solver in the `solvers` report is the address that settled on-chain. It is not
+  always the address that won the auction: run `audit` to see where they differ.
 - Token symbols are chosen by whoever deployed the token and are not unique. The pairs
   report includes the addresses for that reason.
 

@@ -28,6 +28,24 @@ CREATE TABLE IF NOT EXISTS settlements (
     PRIMARY KEY (tx_hash, log_index)
 );
 
+-- The winning auction bid behind a settlement, from CoW Protocol's API.
+CREATE TABLE IF NOT EXISTS bids (
+    tx_hash        text PRIMARY KEY,
+    auction_id     bigint      NOT NULL,
+    deadline_block bigint      NOT NULL,
+    solver         text        NOT NULL,
+    score          numeric(78) NOT NULL,
+    bids           integer     NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS promised_trades (
+    tx_hash     text        NOT NULL REFERENCES bids,
+    order_uid   text        NOT NULL,
+    sell_amount numeric(78) NOT NULL,
+    buy_amount  numeric(78) NOT NULL,
+    PRIMARY KEY (tx_hash, order_uid)
+);
+
 CREATE INDEX IF NOT EXISTS trades_block_number_idx ON trades (block_number);
 CREATE INDEX IF NOT EXISTS settlements_block_number_idx ON settlements (block_number);
 

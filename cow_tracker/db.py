@@ -5,6 +5,7 @@ from importlib.resources import files
 
 import psycopg
 
+from .auctions import Bid, PromisedTrade
 from .chain import Events, Settlement, Token, Trade
 
 CHECKPOINT = "trades"
@@ -79,6 +80,26 @@ class Database:
         with self.conn.cursor() as cur:
             cur.executemany(query, [astuple(row) for row in rows])
             return cur.rowcount
+
+    def settlements_without_bid(self, limit: int) -> list[str]:
+        """Transactions with no auction data yet, newest first."""
+        rows = self.conn.execute(
+            """
+            SELECT tx_hash FROM settlements
+            WHERE tx_hash NOT IN (SELECT tx_hash FROM bids)
+            GROUP BY tx_hash ORDER BY max(block_number) DESC, tx_hash LIMIT %s
+            """,
+            (limit,),
+        )
+        return [tx_hash for (tx_hash,) in rows]
+
+    def save_bid(self, bid: Bid, promised: list[PromisedTrade]) -> None:
+        with self.conn.transaction():
+            self._insert("bids", Bid, [bid])
+            self._insert("promised_trades", PromisedTrade, promised)
+
+    def bid_count(self) -> int:
+        return self.conn.execute("SELECT count(*) FROM bids").fetchone()[0]
 
     def covered_blocks(self) -> tuple[int, int] | None:
         """First and last collected block."""

@@ -1,0 +1,89 @@
+"""Fetches the solver competition behind each settlement from CoW Protocol's API."""
+
+import logging
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+import requests
+
+log = logging.getLogger(__name__)
+
+API_URL = "https://api.cow.fi/mainnet/api/v2/solver_competition/by_tx_hash/"
+WORKERS = 4  # Enough to be useful without straining a public API.
+ATTEMPTS = 4
+
+
+@dataclass(frozen=True)
+class Bid:
+    """The winning bid that a settlement was meant to carry out."""
+
+    tx_hash: str
+    auction_id: int
+    deadline_block: int
+    solver: str
+    score: int
+    bids: int  # all bids in the auction, including losing ones
+
+
+@dataclass(frozen=True)
+class PromisedTrade:
+    tx_hash: str
+    order_uid: str
+    sell_amount: int
+    buy_amount: int
+
+
+def parse(tx_hash: str, data: dict) -> tuple[Bid, list[PromisedTrade]] | None:
+    """The bid settled by this transaction, or None if the API does not link one.
+
+    An auction can have several winners, each settling in its own transaction.
+    """
+    for bid in data["solutions"]:
+        if (bid.get("txHash") or "").lower() == tx_hash:
+            return (
+                Bid(
+                    tx_hash=tx_hash,
+                    auction_id=data["auctionId"],
+                    deadline_block=data["auctionDeadlineBlock"],
+                    solver=bid["solverAddress"].lower(),
+                    score=int(bid["score"]),
+                    bids=len(data["solutions"]),
+                ),
+                [
+                    PromisedTrade(
+                        tx_hash,
+                        order["id"].lower(),
+                        int(order["sellAmount"]),
+                        int(order["buyAmount"]),
+                    )
+                    for order in bid["orders"]
+                ],
+            )
+    return None
+
+
+def fetch(tx_hash: str, sleep=time.sleep) -> tuple[Bid, list[PromisedTrade]] | None:
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            response = requests.get(API_URL + tx_hash, timeout=20)
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            return parse(tx_hash, response.json())
+        except requests.RequestException as error:
+            if attempt == ATTEMPTS:
+                raise
+            log.warning("auction for %s failed (%s); retrying", tx_hash, error)
+            sleep(2**attempt)
+
+
+def fetch_all(tx_hashes: list[str]) -> Iterator[tuple[Bid, list[PromisedTrade]]]:
+    """Results as they are ready, leaving out settlements without auction data."""
+    with ThreadPoolExecutor(WORKERS) as pool:
+        try:
+            yield from filter(None, pool.map(fetch, tx_hashes))
+        except BaseException:
+            pool.shutdown(cancel_futures=True)
+            raise
