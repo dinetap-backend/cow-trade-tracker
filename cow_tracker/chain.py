@@ -1,6 +1,6 @@
-"""Reads CoW Protocol Trade events and token metadata from an Ethereum node."""
+"""Reads CoW Protocol events and token metadata from an Ethereum node."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from web3 import Web3
@@ -29,6 +29,8 @@ TRADE_ABI = [
 TRADE_TOPIC = Web3.to_hex(
     Web3.keccak(text="Trade(address,address,address,uint256,uint256,uint256,bytes)")
 )
+# Settlement(address indexed solver), emitted once per settle() call.
+SETTLEMENT_TOPIC = Web3.to_hex(Web3.keccak(text="Settlement(address)"))
 
 # Multicall3 bundles many contract reads into one request.
 MULTICALL = Web3.to_checksum_address("0xcA11bde05977b3631167028862bE2a173976CA11")
@@ -81,6 +83,20 @@ class Trade:
 
 
 @dataclass(frozen=True)
+class Settlement:
+    tx_hash: str
+    log_index: int
+    block_number: int
+    solver: str
+
+
+@dataclass
+class Events:
+    trades: list[Trade] = field(default_factory=list)
+    settlements: list[Settlement] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class Token:
     address: str
     symbol: str | None
@@ -116,24 +132,34 @@ class Chain:
     def head(self) -> int:
         return self.w3.eth.block_number
 
-    def trades(self, first: int, last: int) -> list[Trade]:
-        """All Trade events in the inclusive block range."""
+    def events(self, first: int, last: int) -> Events:
+        """All trades and settlements in the inclusive block range."""
         logs = self.w3.eth.get_logs(
             {
                 "address": SETTLEMENT,
-                "topics": [TRADE_TOPIC],
+                "topics": [[TRADE_TOPIC, SETTLEMENT_TOPIC]],
                 "fromBlock": first,
                 "toBlock": last,
             }
         )
         times: dict[int, datetime] = {}
-        result = []
+        result = Events()
         for log in logs:
             block = log["blockNumber"]
+            if Web3.to_hex(log["topics"][0]) == SETTLEMENT_TOPIC:
+                result.settlements.append(
+                    Settlement(
+                        tx_hash=Web3.to_hex(log["transactionHash"]),
+                        log_index=log["logIndex"],
+                        block_number=block,
+                        solver=Web3.to_hex(log["topics"][1][-20:]),
+                    )
+                )
+                continue
             if block not in times:
                 times[block] = self._block_time(log)
             args = self._event.process_log(log)["args"]
-            result.append(
+            result.trades.append(
                 Trade(
                     tx_hash=Web3.to_hex(log["transactionHash"]),
                     log_index=log["logIndex"],

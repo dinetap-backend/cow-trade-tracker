@@ -19,6 +19,18 @@ CREATE TABLE IF NOT EXISTS trades (
 CREATE INDEX IF NOT EXISTS trades_block_time_idx ON trades (block_time);
 CREATE INDEX IF NOT EXISTS trades_owner_idx ON trades (owner);
 
+-- One row per settle() call: which solver executed it.
+CREATE TABLE IF NOT EXISTS settlements (
+    tx_hash      text    NOT NULL,
+    log_index    integer NOT NULL,
+    block_number bigint  NOT NULL,
+    solver       text    NOT NULL,
+    PRIMARY KEY (tx_hash, log_index)
+);
+
+CREATE INDEX IF NOT EXISTS trades_block_number_idx ON trades (block_number);
+CREATE INDEX IF NOT EXISTS settlements_block_number_idx ON settlements (block_number);
+
 CREATE TABLE IF NOT EXISTS tokens (
     address  text PRIMARY KEY,
     symbol   text,
@@ -30,3 +42,6 @@ CREATE TABLE IF NOT EXISTS checkpoints (
     last_block bigint      NOT NULL,  -- every block up to here is stored
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Where collection began. NULL in databases created before this column existed.
+ALTER TABLE checkpoints ADD COLUMN IF NOT EXISTS first_block bigint;

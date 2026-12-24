@@ -1,7 +1,9 @@
 # CoW Trade Tracker
 
 Collects [CoW Protocol](https://cow.fi) trades from Ethereum mainnet, stores them in
-PostgreSQL, and reports daily trade counts, top token pairs and most active wallets.
+PostgreSQL, and reports daily trade counts, top
+token pairs, most active wallets and solver activity. It can also check its own data
+against the chain.
 
 Python, PostgreSQL, web3.py, Docker Compose.
 
@@ -19,6 +21,7 @@ No configuration is needed. The tracker uses a public RPC endpoint, starts about
 docker compose exec tracker python -m cow_tracker report daily
 docker compose exec tracker python -m cow_tracker report pairs --limit 20
 docker compose exec tracker python -m cow_tracker report wallets
+docker compose exec tracker python -m cow_tracker report solvers
 ```
 
 For your own SQL: `docker compose exec db psql -U cow`.
@@ -49,24 +52,45 @@ docker compose up -d tracker
 
 Blocks that were already collected are read again but not stored twice.
 
+## Checking the data
+
+```sh
+docker compose exec tracker python -m cow_tracker verify
+```
+
+This reads every collected block again and compares each event with the stored row. It
+reports events that are missing, stored but not on the chain, or stored with different
+values, and exits with status 1 if a problem remains.
+
+- `--repair` adds missing events. It never changes or deletes rows, because a faulty
+  node could otherwise wipe good data.
+- `--rpc-url URL` checks against a second provider. Without it, a mistake made by the
+  provider itself can go unnoticed.
+
+Databases created before solver tracking was added have no settlements for their older
+blocks. `verify --repair` fills them in.
+
 ## How it works
 
 Every CoW Protocol trade emits a `Trade` event from the settlement contract
 [`0x9008…ab41`](https://etherscan.io/address/0x9008D19f58AAbD9eD0D60971565AA8510560ab41).
-The tracker reads these events in block ranges.
+Each settlement also emits a `Settlement` event that names the solver. The tracker reads
+both in block ranges.
 
 - **Resumable.** A range's trades and the new checkpoint are saved in one database
   transaction. After a crash, the tracker continues from the last complete range.
 - **No duplicates.** The primary key is `(tx_hash, log_index)`. The hash alone is not
   enough, because one settlement transaction can contain many trades.
 - **Reorgs.** The tracker stays 64 blocks behind the head, so blocks that are likely to
-  be replaced are never read. It does not detect a deeper reorg.
+  be replaced are never read. A deeper reorg is not
+  handled automatically, but `verify` reports the rows it left behind.
 - **Provider limits.** A failed request is retried after a pause with a smaller range.
   After 8 failures in a row the process exits, and Compose restarts it.
 
 | Table | Contents |
 | --- | --- |
 | `trades` | One row per trade. Amounts are raw integers, before token decimals. |
+| `settlements` | One row per settlement, with the solver's address. |
 | `tokens` | Symbol and decimals of each traded token. |
 | `checkpoints` | Last block that was fully stored. |
 

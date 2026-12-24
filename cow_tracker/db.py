@@ -1,11 +1,11 @@
 """PostgreSQL storage."""
 
-from dataclasses import astuple
+from dataclasses import astuple, fields
 from importlib.resources import files
 
 import psycopg
 
-from .chain import Token, Trade
+from .chain import Events, Settlement, Token, Trade
 
 CHECKPOINT = "trades"
 LOCK_ID = 0x436F57  # "CoW"; any constant works, it only has to be the same everywhere
@@ -42,40 +42,68 @@ class Database:
         ).fetchall()
         return addresses - {address for (address,) in rows}
 
-    def save(self, trades: list[Trade], tokens: list[Token], last_block: int) -> int:
+    def save(self, events: Events, tokens: list[Token], first_block: int, last_block: int) -> int:
         """Store a block range and move the checkpoint in one transaction.
 
         A crash leaves either both or neither, so no range is skipped. Returns
         the number of trades that were new.
         """
-        inserted = 0
-        with self.conn.transaction(), self.conn.cursor() as cur:
-            if tokens:
-                cur.executemany(
-                    "INSERT INTO tokens VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
-                    [astuple(token) for token in tokens],
-                )
-            if trades:
-                cur.executemany(
-                    """
-                    INSERT INTO trades
-                        (tx_hash, log_index, block_number, block_time, owner, sell_token,
-                         buy_token, sell_amount, buy_amount, fee_amount, order_uid)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (tx_hash, log_index) DO NOTHING
-                    """,
-                    [astuple(trade) for trade in trades],
-                )
-                inserted = cur.rowcount
-            cur.execute(
+        with self.conn.transaction():
+            inserted = self.add(events, tokens)
+            self.conn.execute(
                 """
-                INSERT INTO checkpoints (name, last_block) VALUES (%s, %s)
+                INSERT INTO checkpoints (name, first_block, last_block) VALUES (%s, %s, %s)
                 ON CONFLICT (name) DO UPDATE
                 SET last_block = excluded.last_block, updated_at = now()
                 """,
-                (CHECKPOINT, last_block),
+                (CHECKPOINT, first_block, last_block),
             )
         return inserted
+
+    def add(self, events: Events, tokens: list[Token]) -> int:
+        """Store events that are not there yet. Returns the number of new trades."""
+        with self.conn.transaction():
+            self._insert("tokens", Token, tokens)
+            self._insert("settlements", Settlement, events.settlements)
+            return self._insert("trades", Trade, events.trades)
+
+    def _insert(self, table: str, row_type: type, rows: list) -> int:
+        if not rows:
+            return 0
+        names = [field.name for field in fields(row_type)]
+        query = f"""
+            INSERT INTO {table} ({", ".join(names)})
+            VALUES ({", ".join(["%s"] * len(names))})
+            ON CONFLICT DO NOTHING
+        """
+        with self.conn.cursor() as cur:
+            cur.executemany(query, [astuple(row) for row in rows])
+            return cur.rowcount
+
+    def covered_blocks(self) -> tuple[int, int] | None:
+        """First and last collected block."""
+        return self.conn.execute(
+            """
+            SELECT coalesce(first_block, (SELECT min(block_number) FROM trades), last_block),
+                   last_block
+            FROM checkpoints WHERE name = %s
+            """,
+            (CHECKPOINT,),
+        ).fetchone()
+
+    def events(self, first: int, last: int) -> Events:
+        """Stored events in the inclusive block range."""
+        return Events(
+            self._select("trades", Trade, first, last),
+            self._select("settlements", Settlement, first, last),
+        )
+
+    def _select(self, table: str, row_type: type, first: int, last: int) -> list:
+        names = ", ".join(field.name for field in fields(row_type))
+        rows = self.conn.execute(
+            f"SELECT {names} FROM {table} WHERE block_number BETWEEN %s AND %s", (first, last)
+        )
+        return [row_type(*row) for row in rows]
 
     def report(self, name: str, limit: int) -> tuple[list[str], list[tuple]]:
         cur = self.conn.execute(load_sql(name), {"limit": limit})

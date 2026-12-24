@@ -2,8 +2,9 @@
 
 import logging
 import time
+from collections.abc import Iterator
 
-from .chain import Chain, Token, Trade
+from .chain import Chain, Events, Token, Trade
 from .config import Config
 from .db import Database
 
@@ -39,18 +40,16 @@ def new_tokens(chain: Chain, db: Database, trades: list[Trade]) -> list[Token]:
         return []
 
 
-def sync(chain: Chain, db: Database, config: Config, sleep=time.sleep) -> int:
-    """Ingest everything up to the safe head. Returns the number of new trades."""
-    # Blocks near the head can still be reorganised away, so stay behind it.
-    safe_head = chain.head() - config.confirmations
-    block = next_block(db, config, safe_head)
-    size = config.chunk_size
-    failures = total = 0
-
-    while block <= safe_head:
-        last = min(block + size - 1, safe_head)
+def read_ranges(
+    chain: Chain, first: int, last: int, max_size: int, sleep=time.sleep
+) -> Iterator[tuple[int, int, Events]]:
+    """Read a block span in ranges, yielding (first, last, events) for each."""
+    size = max_size
+    failures = 0
+    while first <= last:
+        end = min(first + size - 1, last)
         try:
-            trades = chain.trades(block, last)
+            events = chain.events(first, end)
         except Exception as error:
             # Providers report "range too large" and rate limits in many different
             # ways. A smaller range after a pause handles both.
@@ -58,16 +57,25 @@ def sync(chain: Chain, db: Database, config: Config, sleep=time.sleep) -> int:
             if failures >= MAX_FAILURES:
                 raise
             size = max(1, size // 2)
-            log.warning("blocks %d-%d failed (%s); retrying with %d", block, last, error, size)
+            log.warning("blocks %d-%d failed (%s); retrying with %d", first, end, error, size)
             sleep(min(2**failures, 60))
             continue
-
-        new = db.save(trades, new_tokens(chain, db, trades), last)
-        total += new
-        log.info("blocks %d-%d: %d trades, %d new", block, last, len(trades), new)
-        block = last + 1
+        yield first, end, events
+        first = end + 1
         failures = 0
-        size = min(size * 2, config.chunk_size)
+        size = min(size * 2, max_size)
+
+
+def sync(chain: Chain, db: Database, config: Config, sleep=time.sleep) -> int:
+    """Ingest everything up to the safe head. Returns the number of new trades."""
+    # Blocks near the head can still be reorganised away, so stay behind it.
+    safe_head = chain.head() - config.confirmations
+    start = next_block(db, config, safe_head)
+    total = 0
+    for first, last, events in read_ranges(chain, start, safe_head, config.chunk_size, sleep):
+        new = db.save(events, new_tokens(chain, db, events.trades), first, last)
+        total += new
+        log.info("blocks %d-%d: %d trades, %d new", first, last, len(events.trades), new)
     return total
 
 

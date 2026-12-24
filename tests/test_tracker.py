@@ -8,10 +8,11 @@ from datetime import datetime, timezone
 import psycopg
 import pytest
 
-from cow_tracker.chain import Token, Trade, decode_symbol
+from cow_tracker.chain import Events, Settlement, Token, Trade, decode_symbol
 from cow_tracker.config import Config
 from cow_tracker.db import Database
 from cow_tracker.ingest import MAX_FAILURES, sync
+from cow_tracker.verify import verify
 
 CONFIG = Config("", "", 1, 1000, 10, 5, 1)
 
@@ -30,11 +31,13 @@ class FakeChain:
     def head(self):
         return self._head
 
-    def trades(self, first, last):
+    def events(self, first, last):
         self.calls.append((first, last))
         if last - first + 1 > self.max_range:
             raise ValueError("range too large")
-        return [t for t in self.all if first <= t.block_number <= last]
+        trades = [t for t in self.all if first <= t.block_number <= last]
+        settled = {t.tx_hash: t.block_number for t in trades}
+        return Events(trades, [Settlement(tx, 99, b, "0xs") for tx, b in settled.items()])
 
     def tokens(self, addresses):
         if self.tokens_fail:
@@ -87,9 +90,9 @@ def test_replaying_blocks_adds_nothing(db):
 
 
 def test_failed_save_keeps_trades_and_checkpoint_together(db):
-    db.save([trade(1)], [], 1)
+    db.save(Events([trade(1)]), [], 1, 1)
     with pytest.raises(psycopg.Error):
-        db.save([trade(2), replace(trade(3), owner=None)], [], 3)
+        db.save(Events([trade(2), replace(trade(3), owner=None)]), [], 2, 3)
     assert (count(db), db.checkpoint()) == (1, 1)
 
 
@@ -124,12 +127,21 @@ def test_reports(db):
     early = datetime(2026, 1, 2, 0, 1, tzinfo=timezone.utc)
     db.conn.execute("SET timezone TO 'Asia/Kolkata'")  # Days must stay UTC.
     db.save(
-        [
-            trade(1, 0, "0xa", "0x1", "0x2", late),
-            trade(1, 1, "0xa", "0x2", "0x1", late),
-            trade(2, 0, "0xb", "0x1", "0x3", early),
-        ],
+        Events(
+            [
+                trade(1, 0, "0xa", "0x1", "0x2", late),
+                trade(1, 2, "0xa", "0x2", "0x1", late),
+                trade(2, 0, "0xb", "0x1", "0x3", early),
+            ],
+            # Block 1 holds one transaction with two settlements.
+            [
+                Settlement("0x1", 1, 1, "0xs1"),
+                Settlement("0x1", 3, 1, "0xs2"),
+                Settlement("0x2", 1, 2, "0xs2"),
+            ],
+        ),
         [Token("0x1", "WETH", 18), Token("0x2", "USDC", 6)],
+        1,
         2,
     )
     daily = db.report("daily", 10)[1]
@@ -138,3 +150,23 @@ def test_reports(db):
     assert [r[:3] for r in pairs] == [("WETH / USDC", 2, 1), ("WETH / 0x3", 1, 1)]
     wallets = db.report("wallets", 1)[1]
     assert wallets == [("0xa", 2, 1, "2026-01-01 23:59")]
+    solvers = db.report("solvers", 10)[1]
+    assert [(s, n, t, float(p)) for s, n, t, p in solvers] == [("0xs2", 2, 2, 66.7), ("0xs1", 1, 1, 33.3)]
+
+
+def test_verify_finds_every_kind_of_problem_and_repairs_missing(db):
+    chain = FakeChain([trade(b) for b in range(1, 21)], head=25)
+    sync(chain, db, CONFIG)
+    assert verify(chain, db, CONFIG).ok
+
+    db.conn.execute("DELETE FROM trades WHERE block_number IN (1, 20)")
+    result = verify(chain, db, CONFIG)
+    assert (result.checked, result.missing, result.ok) == (40, 2, False)
+    assert count(db) == 18
+    assert verify(chain, db, CONFIG, repair=True).ok
+    assert count(db) == 20
+
+    db.conn.execute("UPDATE trades SET buy_amount = 2 WHERE block_number = 5")
+    db.add(Events([trade(7, 50)]), [])
+    result = verify(chain, db, CONFIG, repair=True)
+    assert (result.missing, result.unexpected, result.different, result.ok) == (0, 1, 1, False)
