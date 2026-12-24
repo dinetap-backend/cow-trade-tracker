@@ -86,7 +86,9 @@ with what happened on-chain. It reports settlements where:
 - the transaction landed after the auction's deadline
 
 A difference is a lead to investigate, not proof that a rule was broken. Each run
-downloads up to 200 auctions that are still missing, newest first; `--fetch` changes that.
+downloads up to 100 auctions that are still missing, newest first; `--fetch` changes that.
+The API limits how often it can be called. If it refuses, the command waits, then reports
+on what it has, and the next run continues from there.
 
 ## Explaining one settlement
 

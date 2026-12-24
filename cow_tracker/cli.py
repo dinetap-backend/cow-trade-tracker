@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> None:
     check.add_argument("--repair", action="store_true", help="add missing events")
     check.add_argument("--rpc-url", help="check against a different node than RPC_URL")
     auctions = commands.add_parser("audit", help="compare settlements with winning bids")
-    auctions.add_argument("--fetch", type=int, default=200, help="most auctions to download")
+    auctions.add_argument("--fetch", type=int, default=100, help="most auctions to download")
     settlement = commands.add_parser("settlement", help="explain one settlement")
     settlement.add_argument("tx_hash")
     args = parser.parse_args(argv)

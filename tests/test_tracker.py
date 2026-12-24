@@ -7,8 +7,9 @@ from datetime import datetime, timezone
 
 import psycopg
 import pytest
+import requests
 
-from cow_tracker.auctions import Bid, PromisedTrade, parse
+from cow_tracker.auctions import ATTEMPTS, Bid, PromisedTrade, fetch_all, parse
 from cow_tracker.chain import NATIVE_ETH, WETH, Events, Settlement, Token, Trade, decode_symbol
 from cow_tracker.config import Config
 from cow_tracker.db import Database
@@ -243,3 +244,23 @@ def test_audit_reports_each_difference(db):
         ("order not settled", "0x5"),
         ("solver differs", "0x2"),
     ]
+
+
+def test_rate_limit_waits_then_stops_without_losing_results(monkeypatch):
+    answers = {"0x1": [200], "0x2": [429, 200], "0x3": [404], "0x4": [429] * ATTEMPTS}
+    asked, waits = [], []
+
+    def get(url, timeout):
+        tx = url.rsplit("/", 1)[1]
+        asked.append(tx)
+        response = requests.Response()
+        response.status_code = answers[tx].pop(0)
+        bid = {"solverAddress": "0xs", "score": "1", "txHash": tx, "orders": []}
+        response.json = lambda: {"auctionId": 1, "auctionDeadlineBlock": 1, "solutions": [bid]}
+        return response
+
+    monkeypatch.setattr(requests, "get", get)
+    results = list(fetch_all(["0x1", "0x2", "0x3", "0x4", "0x5"], sleep=waits.append))
+    assert [bid.tx_hash for bid, _ in results] == ["0x1", "0x2"]
+    assert "0x5" not in asked
+    assert waits == [5, 5, 10, 20]

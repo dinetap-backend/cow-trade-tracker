@@ -3,7 +3,6 @@
 import logging
 import time
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import requests
@@ -11,7 +10,6 @@ import requests
 log = logging.getLogger(__name__)
 
 API_URL = "https://api.cow.fi/mainnet/api/v2/solver_competition/by_tx_hash/"
-WORKERS = 4  # Enough to be useful without straining a public API.
 ATTEMPTS = 4
 
 
@@ -75,15 +73,24 @@ def fetch(tx_hash: str, sleep=time.sleep) -> tuple[Bid, list[PromisedTrade]] | N
         except requests.RequestException as error:
             if attempt == ATTEMPTS:
                 raise
-            log.warning("auction for %s failed (%s); retrying", tx_hash, error)
-            sleep(2**attempt)
+            wait = 5 * 2 ** (attempt - 1)
+            log.warning("CoW API: %s; waiting %d seconds", error, wait)
+            sleep(wait)
 
 
-def fetch_all(tx_hashes: list[str]) -> Iterator[tuple[Bid, list[PromisedTrade]]]:
-    """Results as they are ready, leaving out settlements without auction data."""
-    with ThreadPoolExecutor(WORKERS) as pool:
+def fetch_all(
+    tx_hashes: list[str], sleep=time.sleep
+) -> Iterator[tuple[Bid, list[PromisedTrade]]]:
+    """Winning bids, one request at a time because the public API limits its callers.
+
+    Settlements without auction data are left out. If the API keeps failing, this
+    stops early; the next run continues with what is still missing.
+    """
+    for tx_hash in tx_hashes:
         try:
-            yield from filter(None, pool.map(fetch, tx_hashes))
-        except BaseException:
-            pool.shutdown(cancel_futures=True)
-            raise
+            result = fetch(tx_hash, sleep)
+        except requests.RequestException as error:
+            log.warning("stopped downloading auctions: %s", error)
+            return
+        if result:
+            yield result
