@@ -1,22 +1,31 @@
-"""Command line: `python -m cow_tracker ingest|report|verify`."""
+"""Command line: `python -m cow_tracker ingest|report|verify|settlement`."""
 
 import argparse
 import logging
+import re
 import sys
 
-from .chain import Chain
+from .chain import NATIVE_ETH, WETH, Chain
 from .config import Config
 from .db import Database
 from .ingest import follow, sync
+from .inspect import describe
+from .table import format_table
 from .verify import verify
 
 
-def format_table(headers: list[str], rows: list[tuple]) -> str:
-    cells = [headers] + [["" if v is None else str(v) for v in row] for row in rows]
-    widths = [max(len(row[i]) for row in cells) for i in range(len(headers))]
-    lines = ["  ".join(v.ljust(w) for v, w in zip(row, widths)).rstrip() for row in cells]
-    lines.insert(1, "  ".join("-" * w for w in widths))
-    return "\n".join(lines)
+def show_settlement(chain: Chain, tx_hash: str) -> str:
+    if not re.fullmatch(r"0x[0-9a-fA-F]{64}", tx_hash):
+        sys.exit("Expected a transaction hash: 0x followed by 64 hex digits.")
+    events = chain.transaction(tx_hash)
+    if events is None:
+        sys.exit("The node does not know this transaction.")
+    if not events.settlements:
+        sys.exit("This transaction is not a CoW Protocol settlement.")
+    used = {t.sell_token for t in events.trades} | {t.buy_token for t in events.trades}
+    if NATIVE_ETH in used:
+        used.add(WETH)
+    return describe(events, {token.address: token for token in chain.tokens(sorted(used))})
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -30,10 +39,15 @@ def main(argv: list[str] | None = None) -> None:
     check = commands.add_parser("verify", help="compare stored events with the chain")
     check.add_argument("--repair", action="store_true", help="add missing events")
     check.add_argument("--rpc-url", help="check against a different node than RPC_URL")
+    settlement = commands.add_parser("settlement", help="explain one settlement")
+    settlement.add_argument("tx_hash")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config = Config.from_env()
+    if args.command == "settlement":  # Reads the chain only, so it needs no database.
+        print(show_settlement(Chain(config.rpc_url), args.tx_hash))
+        return
     db = Database(config.database_url)
     try:
         db.create_schema()

@@ -8,10 +8,11 @@ from datetime import datetime, timezone
 import psycopg
 import pytest
 
-from cow_tracker.chain import Events, Settlement, Token, Trade, decode_symbol
+from cow_tracker.chain import NATIVE_ETH, WETH, Events, Settlement, Token, Trade, decode_symbol
 from cow_tracker.config import Config
 from cow_tracker.db import Database
 from cow_tracker.ingest import MAX_FAILURES, sync
+from cow_tracker.inspect import count_opposite, describe, net_flows
 from cow_tracker.verify import verify
 
 CONFIG = Config("", "", 1, 1000, 10, 5, 1)
@@ -170,3 +171,25 @@ def test_verify_finds_every_kind_of_problem_and_repairs_missing(db):
     db.add(Events([trade(7, 50)]), [])
     result = verify(chain, db, CONFIG, repair=True)
     assert (result.missing, result.unexpected, result.different, result.ok) == (0, 1, 1, False)
+
+
+def test_settlement_flows_treat_eth_as_weth():
+    usdc = "0xusdc"
+    events = Events(
+        [
+            replace(trade(1, 0, "0xa", WETH, usdc), sell_amount=10**18, buy_amount=3000 * 10**6),
+            replace(
+                trade(1, 1, "0xb", usdc, NATIVE_ETH), sell_amount=2900 * 10**6, buy_amount=9 * 10**17
+            ),
+            replace(trade(1, 2, "0xc", usdc, "0xdai"), sell_amount=5 * 10**6, buy_amount=5 * 10**18),
+        ],
+        [Settlement("0x1", 3, 1, "0xs")],
+    )
+    assert count_opposite(events) == 2
+    assert net_flows(events)[WETH] == (10**18, 9 * 10**17)
+    assert net_flows(events)[usdc] == (2905 * 10**6, 3000 * 10**6)
+    tokens = [Token(WETH, "WETH", 18), Token(NATIVE_ETH, "ETH", 18), Token(usdc, "USDC", 6)]
+    tokens.append(Token("0xdai", None, 18))
+    text = describe(events, {token.address: token for token in tokens})
+    assert "2 of 3 trades have an opposite trade" in text
+    assert "-95.000000" in text and "0.100000" in text

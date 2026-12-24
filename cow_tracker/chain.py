@@ -4,11 +4,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from web3 import Web3
+from web3.exceptions import TransactionNotFound
 
 # GPv2Settlement, the contract every CoW Protocol trade settles through.
 SETTLEMENT = Web3.to_checksum_address("0x9008D19f58AAbD9eD0D60971565AA8510560ab41")
 # Placeholder address CoW Protocol uses for native ETH.
 NATIVE_ETH = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+WETH = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
 
 TRADE_ABI = [
     {
@@ -142,6 +144,22 @@ class Chain:
                 "toBlock": last,
             }
         )
+        return self._decode(logs)
+
+    def transaction(self, tx_hash: str) -> Events | None:
+        """Trades and settlements of one transaction, or None if it does not exist."""
+        try:
+            receipt = self.w3.eth.get_transaction_receipt(tx_hash)
+        except TransactionNotFound:
+            return None
+        topics = (TRADE_TOPIC, SETTLEMENT_TOPIC)
+        return self._decode(
+            log
+            for log in receipt["logs"]
+            if log["address"] == SETTLEMENT and Web3.to_hex(log["topics"][0]) in topics
+        )
+
+    def _decode(self, logs) -> Events:
         times: dict[int, datetime] = {}
         result = Events()
         for log in logs:

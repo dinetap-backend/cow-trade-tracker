@@ -70,6 +70,17 @@ values, and exits with status 1 if a problem remains.
 Databases created before solver tracking was added have no settlements for their older
 blocks. `verify --repair` fills them in.
 
+## Explaining one settlement
+
+```sh
+docker compose exec tracker python -m cow_tracker settlement 0xa14869b7aface5eaeee1fca3ed63716b26513c4b5d2325c4c5113fa2053c2955
+```
+
+This shows the solver, every trade with its prices, how many trades go in opposite
+directions, and how much of each token the traders put in and took out. It reads the
+chain directly, so it works for any mainnet settlement, collected or not. Native ETH
+and WETH count as the same token here.
+
 ## How it works
 
 Every CoW Protocol trade emits a `Trade` event from the settlement contract
