@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: cow
+      POSTGRES_PASSWORD: cow
+      POSTGRES_DB: cow
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: the image's temporary first-run server only listens on a socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "cow"]
+      interval: 3s
+      retries: 20
+
+  tracker:
+    build: .
+    init: true
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://cow:cow@db:5432/cow
+      RPC_URL: ${RPC_URL:-}
+      START_BLOCK: ${START_BLOCK:-}
+      LOOKBACK_BLOCKS: ${LOOKBACK_BLOCKS:-}
+      CHUNK_SIZE: ${CHUNK_SIZE:-}
+      CONFIRMATIONS: ${CONFIRMATIONS:-}
+      POLL_SECONDS: ${POLL_SECONDS:-}
+
+volumes:
+  pgdata:
